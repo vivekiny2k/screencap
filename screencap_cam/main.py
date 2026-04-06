@@ -11,7 +11,7 @@ from tkinter import messagebox, ttk
 from typing import Optional
 
 from screencap_cam.capture import CaptureSession, output_dims_for_region
-from screencap_cam.dpi import enable_per_monitor_v2
+from screencap_cam.dpi import check_screen_recording_permission, enable_per_monitor_v2
 from screencap_cam.overlay import CaptureBorderOverlay, RegionPicker, ScreenRect
 
 # Label -> scale factor for virtual camera resolution vs capture region (before max clamp).
@@ -242,9 +242,28 @@ class App(tk.Tk):
         self._update_title(extra="stopped")
 
 
+def _open_screen_recording_settings() -> None:
+    import subprocess
+    subprocess.run(
+        ["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"],
+        check=False,
+    )
+
+
 def main() -> None:
     enable_per_monitor_v2()
-    App().mainloop()
+    app = App()
+    if not check_screen_recording_permission():
+        msg = (
+            "ScreenCap needs Screen Recording access but permission was denied.\n\n"
+            "To fix this:\n"
+            "  System Settings → Privacy & Security → Screen Recording\n"
+            "  → enable the toggle for Terminal (or the app that launched this)\n\n"
+            "Click OK to open System Settings now, then restart ScreenCap."
+        )
+        if messagebox.askokcancel("Screen Recording permission required", msg, icon="warning"):
+            _open_screen_recording_settings()
+    app.mainloop()
 
 
 if __name__ == "__main__":

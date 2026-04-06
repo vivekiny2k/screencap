@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from typing import Callable, Optional
 
@@ -19,10 +20,14 @@ _MAX_OUT_W = 3840
 _MAX_OUT_H = 2160
 _MIN_OUT = 32
 
+# OBS CMIO CVPixelBuffer requires rows to be 16-byte aligned.
+# For RGB (3 bytes/pixel) that means width must be a multiple of 16.
+_CAM_WIDTH_ALIGN = 16
+
 
 def _even_dim(n: int) -> int:
     n = max(_MIN_OUT, int(n))
-    return n - (n % 2)
+    return n - (n % _CAM_WIDTH_ALIGN)
 
 
 def output_dims_for_region(r: ScreenRect, scale: float) -> tuple[int, int]:
@@ -34,12 +39,19 @@ def output_dims_for_region(r: ScreenRect, scale: float) -> tuple[int, int]:
     return _even_dim(tw * cap), _even_dim(th * cap)
 
 
+def _to_contiguous(frame: np.ndarray) -> np.ndarray:
+    """Return a C-contiguous, writable uint8 copy — required by the OBS CMIO buffer check."""
+    if frame.data.c_contiguous and frame.flags.writeable:
+        return frame
+    return np.ascontiguousarray(frame, dtype=np.uint8)
+
+
 def _resize_rgb(frame: np.ndarray, width: int, height: int) -> np.ndarray:
     if frame.shape[1] == width and frame.shape[0] == height:
-        return frame
+        return _to_contiguous(frame)
     im = Image.fromarray(frame, "RGB")
     im = im.resize((width, height), Image.Resampling.LANCZOS)
-    return np.asarray(im)
+    return np.ascontiguousarray(im, dtype=np.uint8)
 
 
 def _smooth_rgb(frame: np.ndarray, radius: float) -> np.ndarray:
@@ -47,7 +59,7 @@ def _smooth_rgb(frame: np.ndarray, radius: float) -> np.ndarray:
         return frame
     im = Image.fromarray(frame, "RGB")
     im = im.filter(ImageFilter.GaussianBlur(radius=radius))
-    return np.asarray(im)
+    return np.ascontiguousarray(im, dtype=np.uint8)
 
 
 def _mirror_rgb_h(frame: np.ndarray) -> np.ndarray:
@@ -143,20 +155,30 @@ class CaptureSession(threading.Thread):
         try:
             r0 = self._get_rect().snapped_even()
             cam_w, cam_h = output_dims_for_region(r0, self._output_scale)
+            _backend = "obs" if sys.platform == "darwin" else None
             ctx = pyvirtualcam.Camera(
                 width=cam_w,
                 height=cam_h,
                 fps=self._fps,
                 fmt=pyvirtualcam.PixelFormat.RGB,
+                backend=_backend,
             )
             cam_ctx = ctx
             cam = ctx.__enter__()
             black = np.zeros((cam_h, cam_w, 3), dtype=np.uint8)
         except Exception as e:
-            self._on_error(
-                "Could not open a virtual camera. On Windows, install OBS Studio (virtual camera) "
-                f"or Unity Capture. Details: {e}"
-            )
+            if sys.platform == "darwin":
+                hint = (
+                    "Could not open OBS Virtual Camera.\n"
+                    "Make sure OBS is installed and you have opened OBS at least once,\n"
+                    "clicked 'Start Virtual Camera', then stopped it. Details:\n"
+                )
+            else:
+                hint = (
+                    "Could not open a virtual camera.\n"
+                    "On Windows, install OBS Studio (virtual camera) or Unity Capture.\nDetails:\n"
+                )
+            self._on_error(hint + str(e))
             close_cam()
             self._on_stopped()
             return
@@ -192,7 +214,7 @@ class CaptureSession(threading.Thread):
                         out = _mirror_rgb_h(out)
 
                     try:
-                        cam.send(out)
+                        cam.send(_to_contiguous(out))
                         cam.sleep_until_next_frame()
                     except Exception as e:
                         self._on_error(f"Virtual camera send failed: {e}")

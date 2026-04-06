@@ -2,3 +2,4 @@ mss>=10.0.0
 numpy>=1.26.0
 Pillow>=10.0.0
 pyvirtualcam>=0.15.0
+pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"
